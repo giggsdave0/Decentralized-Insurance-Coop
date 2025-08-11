@@ -45,7 +45,7 @@
 
 (define-map claim-votes
   { claim-id: uint, voter: principal }
-  { vote: bool, stacks-block-height: uint }
+  { vote: bool, block-height: uint }
 )
 
 (define-private (is-member (member principal))
@@ -114,7 +114,7 @@
       { member: sender }
       {
         premium-paid: premium,
-        join-block: stacks-block-height,
+        join-block: burn-block-height,
         is-active: true,
         claims-filed: u0
       }
@@ -141,7 +141,7 @@
         claimant: sender,
         amount: amount,
         description: description,
-        created-at: stacks-block-height,
+        created-at: burn-block-height,
         status: "active",
         votes-for: u0,
         votes-against: u0,
@@ -176,7 +176,7 @@
     (let ((claim-data (unwrap-panic (map-get? claims { claim-id: claim-id }))))
       (map-set claim-votes
         { claim-id: claim-id, voter: sender }
-        { vote: vote, stacks-block-height: stacks-block-height }
+        { vote: vote, block-height: burn-block-height }
       )
       
       (map-set claims
@@ -205,7 +205,7 @@
     
     (let ((claim-data (unwrap-panic claim-data-opt))
           (created-at (get created-at claim-data))
-          (current-block stacks-block-height)
+          (current-block burn-block-height)
           (votes-for (get votes-for claim-data))
           (total-votes (get total-votes claim-data))
           (amount (get amount claim-data))
@@ -234,6 +234,30 @@
           (ok "rejected")
         )
       )
+    )
+  )
+)
+
+(define-public (boost-premium (additional-premium uint))
+  (let ((sender tx-sender))
+    (asserts! (is-member sender) ERR_NOT_MEMBER)
+    (asserts! (>= additional-premium MINIMUM_PREMIUM) ERR_INVALID_AMOUNT)
+    (asserts! (>= (stx-get-balance sender) additional-premium) ERR_INSUFFICIENT_FUNDS)
+    
+    (try! (stx-transfer? additional-premium sender (as-contract tx-sender)))
+    
+    (let ((current-member-data (unwrap-panic (map-get? members { member: sender })))
+          (current-premium (get premium-paid current-member-data))
+          (new-premium (+ current-premium additional-premium)))
+      
+      (map-set members
+        { member: sender }
+        (merge current-member-data { premium-paid: new-premium })
+      )
+      
+      (var-set total-pool (+ (var-get total-pool) additional-premium))
+      
+      (ok new-premium)
     )
   )
 )
