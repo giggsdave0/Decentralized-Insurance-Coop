@@ -8,11 +8,16 @@
 (define-constant ERR_CLAIM_NOT_ACTIVE (err u107))
 (define-constant ERR_INVALID_AMOUNT (err u108))
 (define-constant ERR_VOTING_PERIOD_ENDED (err u109))
+(define-constant ERR_WITHDRAWAL_TOO_EARLY (err u110))
+(define-constant ERR_ALREADY_WITHDRAWN (err u111))
 
 (define-constant MINIMUM_PREMIUM u1000000)
 (define-constant VOTING_PERIOD u144)
 (define-constant QUORUM_PERCENTAGE u60)
 (define-constant APPROVAL_THRESHOLD u70)
+(define-constant MINIMUM_MEMBERSHIP_PERIOD u1008)
+(define-constant BASE_REFUND_PERCENTAGE u60)
+(define-constant LOYALTY_BONUS_PER_YEAR u5)
 
 (define-data-var total-members uint u0)
 (define-data-var total-pool uint u0)
@@ -262,6 +267,74 @@
   )
 )
 
+(define-private (calculate-membership-years (join-block uint) (current-block uint))
+  (let ((blocks-elapsed (- current-block join-block))
+        (blocks-per-year u52560))
+    (/ blocks-elapsed blocks-per-year)
+  )
+)
+
+(define-private (calculate-refund-amount (member principal))
+  (match (map-get? members { member: member })
+    member-data
+      (let ((premium-paid (get premium-paid member-data))
+            (join-block (get join-block member-data))
+            (claims-filed (get claims-filed member-data))
+            (current-block burn-block-height)
+            (membership-years (calculate-membership-years join-block current-block))
+            (loyalty-bonus (if (<= (* membership-years LOYALTY_BONUS_PER_YEAR) u25) 
+                         (* membership-years LOYALTY_BONUS_PER_YEAR) 
+                         u25))
+            (refund-percentage (+ BASE_REFUND_PERCENTAGE loyalty-bonus))
+            (base-refund (/ (* premium-paid refund-percentage) u100))
+            (claim-penalty (/ (* claims-filed u50000) u1)))
+        (if (>= base-refund claim-penalty)
+          (- base-refund claim-penalty)
+          u0))
+    u0
+  )
+)
+
+(define-private (can-withdraw (member principal))
+  (match (map-get? members { member: member })
+    member-data
+      (let ((join-block (get join-block member-data))
+            (current-block burn-block-height)
+            (membership-period (- current-block join-block)))
+        (and 
+          (get is-active member-data)
+          (>= membership-period MINIMUM_MEMBERSHIP_PERIOD)))
+    false
+  )
+)
+
+(define-public (withdraw-from-coop)
+  (let ((sender tx-sender))
+    (asserts! (is-member sender) ERR_NOT_MEMBER)
+    (asserts! (can-withdraw sender) ERR_WITHDRAWAL_TOO_EARLY)
+    
+    (let ((refund-amount (calculate-refund-amount sender)))
+      (asserts! (> refund-amount u0) ERR_INVALID_AMOUNT)
+      (asserts! (>= (var-get total-pool) refund-amount) ERR_INSUFFICIENT_FUNDS)
+      
+      (try! (as-contract (stx-transfer? refund-amount tx-sender sender)))
+      
+      (map-set members
+        { member: sender }
+        (merge 
+          (unwrap-panic (map-get? members { member: sender }))
+          { is-active: false }
+        )
+      )
+      
+      (var-set total-members (- (var-get total-members) u1))
+      (var-set total-pool (- (var-get total-pool) refund-amount))
+      
+      (ok refund-amount)
+    )
+  )
+)
+
 (define-read-only (get-member-info (member principal))
   (map-get? members { member: member })
 )
@@ -296,4 +369,22 @@
 
 (define-read-only (get-quorum-requirement)
   (calculate-quorum-requirement)
+)
+
+(define-read-only (check-withdrawal-eligibility (member principal))
+  (can-withdraw member)
+)
+
+(define-read-only (get-potential-refund (member principal))
+  (calculate-refund-amount member)
+)
+
+(define-read-only (get-membership-duration (member principal))
+  (match (map-get? members { member: member })
+    member-data
+      (let ((join-block (get join-block member-data))
+            (current-block burn-block-height))
+        (- current-block join-block))
+    u0
+  )
 )
