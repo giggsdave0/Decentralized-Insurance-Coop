@@ -10,6 +10,9 @@
 (define-constant ERR_VOTING_PERIOD_ENDED (err u109))
 (define-constant ERR_WITHDRAWAL_TOO_EARLY (err u110))
 (define-constant ERR_ALREADY_WITHDRAWN (err u111))
+(define-constant ERR_NO_DIVIDEND_AVAILABLE (err u112))
+(define-constant ERR_DIVIDEND_ALREADY_CLAIMED (err u113))
+(define-constant ERR_DISTRIBUTION_NOT_ACTIVE (err u114))
 
 (define-constant MINIMUM_PREMIUM u1000000)
 (define-constant VOTING_PERIOD u144)
@@ -18,11 +21,17 @@
 (define-constant MINIMUM_MEMBERSHIP_PERIOD u1008)
 (define-constant BASE_REFUND_PERCENTAGE u60)
 (define-constant LOYALTY_BONUS_PER_YEAR u5)
+(define-constant SURPLUS_THRESHOLD_MULTIPLIER u3)
+(define-constant DIVIDEND_POOL_PERCENTAGE u20)
+(define-constant MAX_CLAIMS_FOR_DIVIDEND u2)
 
 (define-data-var total-members uint u0)
 (define-data-var total-pool uint u0)
 (define-data-var claim-counter uint u0)
 (define-data-var contract-owner principal tx-sender)
+(define-data-var dividend-round uint u0)
+(define-data-var current-dividend-pool uint u0)
+(define-data-var dividend-distribution-active bool false)
 
 (define-map members
   { member: principal }
@@ -51,6 +60,11 @@
 (define-map claim-votes
   { claim-id: uint, voter: principal }
   { vote: bool, block-height: uint }
+)
+
+(define-map dividend-claims
+  { member: principal, round: uint }
+  { claimed: bool, amount: uint }
 )
 
 (define-private (is-member (member principal))
@@ -335,6 +349,102 @@
   )
 )
 
+(define-private (calculate-total-contributed-premiums)
+  (let ((total-premiums u0))
+    (var-get total-pool)
+  )
+)
+
+(define-private (is-eligible-for-dividend (member principal))
+  (match (map-get? members { member: member })
+    member-data
+      (and 
+        (get is-active member-data)
+        (<= (get claims-filed member-data) MAX_CLAIMS_FOR_DIVIDEND))
+    false
+  )
+)
+
+(define-private (calculate-member-dividend-share (member principal) (total-dividend-pool uint))
+  (match (map-get? members { member: member })
+    member-data
+      (let ((member-premium (get premium-paid member-data))
+            (total-pool-amount (var-get total-pool)))
+        (if (> total-pool-amount u0)
+          (/ (* member-premium total-dividend-pool) total-pool-amount)
+          u0))
+    u0
+  )
+)
+
+(define-public (trigger-dividend-distribution)
+  (let ((current-pool (var-get total-pool))
+        (total-members-count (var-get total-members))
+        (minimum-threshold (* (* total-members-count MINIMUM_PREMIUM) SURPLUS_THRESHOLD_MULTIPLIER)))
+    
+    (asserts! (not (var-get dividend-distribution-active)) ERR_DISTRIBUTION_NOT_ACTIVE)
+    (asserts! (>= current-pool minimum-threshold) ERR_INSUFFICIENT_FUNDS)
+    
+    (let ((surplus-amount (- current-pool minimum-threshold))
+          (dividend-pool (/ (* surplus-amount DIVIDEND_POOL_PERCENTAGE) u100)))
+      
+      (asserts! (> dividend-pool u0) ERR_INVALID_AMOUNT)
+      
+      (var-set dividend-round (+ (var-get dividend-round) u1))
+      (var-set current-dividend-pool dividend-pool)
+      (var-set dividend-distribution-active true)
+      (var-set total-pool (- current-pool dividend-pool))
+      
+      (ok dividend-pool)
+    )
+  )
+)
+
+(define-public (claim-dividend)
+  (let ((sender tx-sender)
+        (current-round (var-get dividend-round)))
+    
+    (asserts! (var-get dividend-distribution-active) ERR_DISTRIBUTION_NOT_ACTIVE)
+    (asserts! (is-member sender) ERR_NOT_MEMBER)
+    (asserts! (is-eligible-for-dividend sender) ERR_NOT_AUTHORIZED)
+    
+    (let ((already-claimed (map-get? dividend-claims { member: sender, round: current-round })))
+      (asserts! (is-none already-claimed) ERR_DIVIDEND_ALREADY_CLAIMED)
+      
+      (let ((dividend-share (calculate-member-dividend-share sender (var-get current-dividend-pool))))
+        (asserts! (> dividend-share u0) ERR_NO_DIVIDEND_AVAILABLE)
+        (asserts! (>= (var-get current-dividend-pool) dividend-share) ERR_INSUFFICIENT_FUNDS)
+        
+        (try! (as-contract (stx-transfer? dividend-share tx-sender sender)))
+        
+        (map-set dividend-claims
+          { member: sender, round: current-round }
+          { claimed: true, amount: dividend-share }
+        )
+        
+        (var-set current-dividend-pool (- (var-get current-dividend-pool) dividend-share))
+        
+        (ok dividend-share)
+      )
+    )
+  )
+)
+
+(define-public (finalize-dividend-distribution)
+  (begin
+    (asserts! (var-get dividend-distribution-active) ERR_DISTRIBUTION_NOT_ACTIVE)
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    
+    (let ((remaining-pool (var-get current-dividend-pool)))
+      (var-set total-pool (+ (var-get total-pool) remaining-pool))
+      (var-set current-dividend-pool u0)
+      (var-set dividend-distribution-active false)
+      
+      (ok remaining-pool)
+    )
+  )
+)
+
 (define-read-only (get-member-info (member principal))
   (map-get? members { member: member })
 )
@@ -387,4 +497,27 @@
         (- current-block join-block))
     u0
   )
+)
+
+(define-read-only (get-dividend-info)
+  {
+    current-round: (var-get dividend-round),
+    dividend-pool: (var-get current-dividend-pool),
+    distribution-active: (var-get dividend-distribution-active)
+  }
+)
+
+(define-read-only (check-dividend-eligibility (member principal))
+  (is-eligible-for-dividend member)
+)
+
+(define-read-only (get-potential-dividend (member principal))
+  (if (var-get dividend-distribution-active)
+    (calculate-member-dividend-share member (var-get current-dividend-pool))
+    u0
+  )
+)
+
+(define-read-only (check-dividend-claimed (member principal) (round uint))
+  (map-get? dividend-claims { member: member, round: round })
 )
