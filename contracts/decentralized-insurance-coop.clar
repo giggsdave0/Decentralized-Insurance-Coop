@@ -13,6 +13,8 @@
 (define-constant ERR_NO_DIVIDEND_AVAILABLE (err u112))
 (define-constant ERR_DIVIDEND_ALREADY_CLAIMED (err u113))
 (define-constant ERR_DISTRIBUTION_NOT_ACTIVE (err u114))
+(define-constant ERR_NO_PENDING_OWNER (err u115))
+(define-constant ERR_NOT_PENDING_OWNER (err u116))
 
 (define-constant MINIMUM_PREMIUM u1000000)
 (define-constant VOTING_PERIOD u144)
@@ -29,6 +31,7 @@
 (define-data-var total-pool uint u0)
 (define-data-var claim-counter uint u0)
 (define-data-var contract-owner principal tx-sender)
+(define-data-var pending-owner (optional principal) none)
 (define-data-var dividend-round uint u0)
 (define-data-var current-dividend-pool uint u0)
 (define-data-var dividend-distribution-active bool false)
@@ -520,4 +523,37 @@
 
 (define-read-only (check-dividend-claimed (member principal) (round uint))
   (map-get? dividend-claims { member: member, round: round })
+)
+
+(define-public (propose-owner (new-owner principal))
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    (var-set pending-owner (some new-owner))
+    (ok true)
+  )
+)
+
+(define-public (accept-ownership)
+  (let ((p (var-get pending-owner)))
+    (asserts! (is-some p) ERR_NO_PENDING_OWNER)
+    (asserts! (is-eq tx-sender (unwrap-panic p)) ERR_NOT_PENDING_OWNER)
+    (var-set contract-owner tx-sender)
+    (var-set pending-owner none)
+    (ok true)
+  )
+)
+
+(define-public (cancel-ownership-proposal)
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    (var-set pending-owner none)
+    (ok true)
+  )
+)
+
+(define-read-only (get-owner-info)
+  {
+    owner: (var-get contract-owner),
+    pending: (var-get pending-owner)
+  }
 )
