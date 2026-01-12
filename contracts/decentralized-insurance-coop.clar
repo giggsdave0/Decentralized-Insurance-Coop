@@ -15,6 +15,7 @@
 (define-constant ERR_DISTRIBUTION_NOT_ACTIVE (err u114))
 (define-constant ERR_NO_PENDING_OWNER (err u115))
 (define-constant ERR_NOT_PENDING_OWNER (err u116))
+(define-constant ERR_CONTRACT_PAUSED (err u117))
 
 (define-constant MINIMUM_PREMIUM u1000000)
 (define-constant VOTING_PERIOD u144)
@@ -35,6 +36,7 @@
 (define-data-var dividend-round uint u0)
 (define-data-var current-dividend-pool uint u0)
 (define-data-var dividend-distribution-active bool false)
+(define-data-var is-paused bool false)
 
 (define-map members
   { member: principal }
@@ -129,6 +131,7 @@
     (asserts! (>= premium MINIMUM_PREMIUM) ERR_INVALID_AMOUNT)
     (asserts! (not (is-member sender)) ERR_ALREADY_MEMBER)
     (asserts! (>= (stx-get-balance sender) premium) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (try! (stx-transfer? premium sender (as-contract tx-sender)))
     
@@ -156,6 +159,7 @@
     (asserts! (is-member sender) ERR_NOT_MEMBER)
     (asserts! (> amount u0) ERR_INVALID_AMOUNT)
     (asserts! (<= amount (var-get total-pool)) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (map-set claims
       { claim-id: new-claim-id }
@@ -194,6 +198,7 @@
     (asserts! (is-some (map-get? claims { claim-id: claim-id })) ERR_CLAIM_NOT_FOUND)
     (asserts! (is-voting-active claim-id) ERR_VOTING_PERIOD_ENDED)
     (asserts! (not (has-voted claim-id sender)) ERR_ALREADY_VOTED)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((claim-data (unwrap-panic (map-get? claims { claim-id: claim-id }))))
       (map-set claim-votes
@@ -224,6 +229,7 @@
 (define-public (process-claim (claim-id uint))
   (let ((claim-data-opt (map-get? claims { claim-id: claim-id })))
     (asserts! (is-some claim-data-opt) ERR_CLAIM_NOT_FOUND)
+    (asserts! (or (not (var-get is-paused)) (is-eq tx-sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((claim-data (unwrap-panic claim-data-opt))
           (created-at (get created-at claim-data))
@@ -265,6 +271,7 @@
     (asserts! (is-member sender) ERR_NOT_MEMBER)
     (asserts! (>= additional-premium MINIMUM_PREMIUM) ERR_INVALID_AMOUNT)
     (asserts! (>= (stx-get-balance sender) additional-premium) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (try! (stx-transfer? additional-premium sender (as-contract tx-sender)))
     
@@ -329,6 +336,7 @@
   (let ((sender tx-sender))
     (asserts! (is-member sender) ERR_NOT_MEMBER)
     (asserts! (can-withdraw sender) ERR_WITHDRAWAL_TOO_EARLY)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((refund-amount (calculate-refund-amount sender)))
       (asserts! (> refund-amount u0) ERR_INVALID_AMOUNT)
@@ -387,6 +395,7 @@
     
     (asserts! (not (var-get dividend-distribution-active)) ERR_DISTRIBUTION_NOT_ACTIVE)
     (asserts! (>= current-pool minimum-threshold) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (or (not (var-get is-paused)) (is-eq tx-sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((surplus-amount (- current-pool minimum-threshold))
           (dividend-pool (/ (* surplus-amount DIVIDEND_POOL_PERCENTAGE) u100)))
@@ -410,6 +419,7 @@
     (asserts! (var-get dividend-distribution-active) ERR_DISTRIBUTION_NOT_ACTIVE)
     (asserts! (is-member sender) ERR_NOT_MEMBER)
     (asserts! (is-eligible-for-dividend sender) ERR_NOT_AUTHORIZED)
+    (asserts! (or (not (var-get is-paused)) (is-eq sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((already-claimed (map-get? dividend-claims { member: sender, round: current-round })))
       (asserts! (is-none already-claimed) ERR_DIVIDEND_ALREADY_CLAIMED)
@@ -437,6 +447,7 @@
   (begin
     (asserts! (var-get dividend-distribution-active) ERR_DISTRIBUTION_NOT_ACTIVE)
     (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    (asserts! (or (not (var-get is-paused)) (is-eq tx-sender (var-get contract-owner))) ERR_CONTRACT_PAUSED)
     
     (let ((remaining-pool (var-get current-dividend-pool)))
       (var-set total-pool (+ (var-get total-pool) remaining-pool))
@@ -556,4 +567,24 @@
     owner: (var-get contract-owner),
     pending: (var-get pending-owner)
   }
+)
+
+(define-read-only (get-pause-status)
+  (var-get is-paused)
+)
+
+(define-public (pause)
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    (var-set is-paused true)
+    (ok true)
+  )
+)
+
+(define-public (resume)
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_NOT_AUTHORIZED)
+    (var-set is-paused false)
+    (ok true)
+  )
 )
